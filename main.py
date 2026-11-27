@@ -1,98 +1,61 @@
-"""Run the pipeline: import -> extract -> align -> export."""
+"""main.py - videos (.avi/.mp4/.mov, files or folders) -> one JSON file per video.
 
-__version__ = "0.2.0.dev0"
+    python main.py VIDEOS... [-o OUT_DIR] [--schema bestmeta_schema.json]
 
+OUT_DIR/<video file name>.json, e.g. trial_1.mp4 -> trial_1.mp4.json (the extension is kept, so trial_1.mp4
+and trial_1.avi do not overwrite each other). Subfolders of an input folder are mirrored in OUT_DIR.
+"""
 import argparse
-import importlib
 import json
 import sys
 from pathlib import Path
 
-import align
-import export
-import extract
+import read_1
+import read_2
 
-import_files = importlib.import_module("import").import_files  # "import" is a keyword
-
-
-def _positive(kind):
-    def parse(text):
-        value = kind(text)
-        if not 0 < value < float("inf"):
-            raise argparse.ArgumentTypeError("must be a finite number above zero")
-        return value
-
-    return parse
+VIDEO_EXTENSIONS = (".avi", ".mp4", ".mov")
 
 
-def _parser():
-    parser = argparse.ArgumentParser(
-        description="Extract video metadata with FFprobe and align it to BeStMeta.",
-        epilog="Exit status: 0 all records valid, 1 finished with drafts or errors, "
-        "2 could not run, 130 interrupted.",
-    )
-    parser.add_argument("--version", action="version", version=f"PyVMM {__version__}")
-    parser.add_argument("inputs", nargs="+", type=Path, help="video files or folders")
-    parser.add_argument("-o", "--output", type=Path, required=True, help="new output folder")
-    parser.add_argument("--metadata", type=Path, help="researcher metadata (JSON)")
-    parser.add_argument("--schema", type=Path, help="JSON Schema (default: bundled BeStMeta)")
-    parser.add_argument("--ffprobe", default="ffprobe", help="FFprobe executable (default: PATH)")
-    parser.add_argument("--timeout", type=_positive(float), default=60, help="seconds per file")
-    parser.add_argument(
-        "--max-output-bytes", type=_positive(int), default=extract.MAX_OUTPUT_BYTES,
-        help="FFprobe output cap per stream and file",
-    )
-    parser.add_argument(
-        "--extensions", type=lambda text: [e for e in text.split(",") if e.strip()],
-        help="folder search filter, e.g. .mp4,.avi ('*' = every file)",
-    )
-    parser.add_argument("-v", "--verbose", action="store_true", help="list files as they are processed")
-    return parser
+def find_videos(inputs: list[str]) -> list[tuple[Path, Path]]:
+    """(video, output path relative to OUT_DIR). Folders are searched recursively, extensions case-insensitively."""
+    found = []
+    for item in map(Path, inputs):
+        files = sorted(item.rglob("*")) if item.is_dir() else [item]
+        for f in files:
+            if f.suffix.lower() in VIDEO_EXTENSIONS and not f.is_dir():
+                rel = f.relative_to(item) if item.is_dir() else Path(f.name)
+                found.append((f, rel.with_name(rel.name + ".json")))
+    return found
 
 
-def main(argv=None):
-    """Run the pipeline and return the exit status."""
-    args = _parser().parse_args(argv)
-    issues = []
-    try:
-        probe = extract.inspect_ffprobe(args.ffprobe)
-        metadata = align.load_metadata(args.metadata)
-        schema = align.load_schema(args.schema)
-        for issue in schema["issues"]:
-            print(f"{issue['severity']}: {issue['code']}: {issue['message']}", file=sys.stderr)
-        options = {} if args.extensions is None else {"extensions": args.extensions}
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("inputs", nargs="+")
+    parser.add_argument("-o", "--out", default="metadata", help="output folder (default: metadata)")
+    parser.add_argument("--schema", default=Path(__file__).with_name("bestmeta_schema.json"))
+    args = parser.parse_args()
 
-        def records():
-            for number, asset in enumerate(import_files(args.inputs, issues, **options), 1):
-                if args.verbose:
-                    print(f"[{number}] {asset['relative_path']}", file=sys.stderr)
-                extraction = extract.extract_metadata(
-                    asset,
-                    ffprobe=probe["executable"],
-                    timeout=args.timeout,
-                    max_output_bytes=args.max_output_bytes,
-                )
-                yield align.align_metadata(extraction, metadata, schema)
+    videos = find_videos(args.inputs)
+    targets = [str(rel).lower() for _, rel in videos]  # Windows file names are case-insensitive
+    clashes = sorted({t for t in targets if targets.count(t) > 1})
+    if clashes:
+        sys.exit(f"two inputs would write the same output file: {clashes} - run them separately")
 
-        run = {"software": {"name": "PyVMM", "version": __version__}, "python": sys.version, "ffprobe": probe}
-        summary = export.export_metadata(
-            records(), args.output, run=run, schema=schema["info"], import_issues=issues
-        )
-    except KeyboardInterrupt:
-        print("Interrupted.", file=sys.stderr)
-        return 130
-    except (OSError, ValueError) as error:
-        print(f"Error: {error}", file=sys.stderr)
-        return 2
-    print(json.dumps(summary))
-    if not summary["success"]:
-        print(
-            f"{summary['draft']} of {summary['files']} records are drafts, {summary['errors']} errors. "
-            "See 'missing_required' above and validation/issues in metadata.json.",
-            file=sys.stderr,
-        )
-    return 0 if summary["success"] else 1
+    validator = read_2.load_validator(args.schema)
+    out_dir = Path(args.out)
+    with read_1.exiftool_session() as et:
+        for video, rel in videos:
+            meta, library_errors = read_1.extract(str(video), et)
+            schema_errors = read_2.check(meta, validator)
+            record = {"file": str(video), "hardware_and_acquisition": meta,
+                      "library_errors": library_errors, "schema_errors": schema_errors}
+            target = out_dir / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+            print(f"{len(library_errors)} library / {len(schema_errors)} schema errors  {target}")
+
+    print(f"wrote {len(videos)} JSON files to {out_dir}")
 
 
-if __name__ == "__main__":  # pragma: no cover - run by a subprocess test
-    raise SystemExit(main())
+if __name__ == "__main__":
+    main()
