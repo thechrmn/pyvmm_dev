@@ -6,6 +6,7 @@ import read_2
 
 from pathlib import Path
 
+
 VIDEO_EXTENSIONS = (
     ".avi", 
     ".mp4", 
@@ -23,7 +24,6 @@ def find_videos(inputs: list[str]) -> list[tuple[Path, Path]]:
                 found.append((f, rel.with_name(rel.name + ".json")))
     return found
 
-
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("inputs", nargs="+")
@@ -32,7 +32,7 @@ def main() -> None:
     args = parser.parse_args()
 
     videos = find_videos(args.inputs)
-    targets = [str(rel).lower() for _, rel in videos]  # Windows file names are case-insensitive
+    targets = [str(rel).lower() for _, rel in videos]  
     clashes = sorted({t for t in targets if targets.count(t) > 1})
     if clashes:
         sys.exit(f"two inputs would write the same output file: {clashes} - run them separately")

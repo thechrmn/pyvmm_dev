@@ -8,14 +8,7 @@ python main.py D:\videos -o metadata
 - `read_1.py`: reads variables
 - `read_2.py`: validates records against `$defs/HardwareandAcquisition` of `bestmeta_schema.json`
 
-Verification (needs ffmpeg/ffprobe and exiftool on PATH; builds its own test videos):
-
-```powershell
-python -m pip install pytest
-python -m pytest -q test_pipeline.py
-```
-
-Known limits (by design, not defects):
+limits:
 - `frame_rate`: MediaInfo reports 3 decimals (29.970 instead of 29.97003), which is about 1 frame per 9 h.
 - `color_mode`: a monochrome camera recording into a YUV codec (e.g. H.264 yuv420p) reports `rgb`.
 - `recording_start_datetime`: QuickTime `CreateDate` is UTC by specification. Some cameras store local time there, or the time the file was closed. AVI times without a zone are read as local time.
