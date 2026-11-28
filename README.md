@@ -1,14 +1,12 @@
-# bestmeta video metadata pipeline
-
 ```powershell
-python -m pip install av pymediainfo pyexiftool jsonschema rfc3339-validator   # + ExifTool on PATH
+python -m pip install av pymediainfo pyexiftool jsonschema rfc3339-validator  
 python main.py D:\videos -o metadata
 ```
 
-- `main.py`: finds .avi/.mp4/.mov files (folders are searched recursively) and writes one JSON per video:
-  `D:\videos\sub\trial_1.mp4` -> `metadata\sub\trial_1.mp4.json` (extension kept, subfolders mirrored)
-- `read_1.py`: reads each variable with its assigned library (pymediainfo / pyav / pyexiftool)
-- `read_2.py`: validates each record against `$defs/HardwareandAcquisition` of `bestmeta_schema.json`
+- `main.py`: finds .avi/.mp4/.mov files and writes JSON files
+  `D:\videos\sub\trial_1.mp4` -> `metadata\sub\trial_1.mp4.json`
+- `read_1.py`: reads variables
+- `read_2.py`: validates records against `$defs/HardwareandAcquisition` of `bestmeta_schema.json`
 
 Verification (needs ffmpeg/ffprobe and exiftool on PATH; builds its own test videos):
 
