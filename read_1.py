@@ -74,6 +74,17 @@ SOFTWARE_TAGS = (
     "SoftwareVersion"
 )
 
+MAKE_TAGS = ("Make", "CameraManufacturer", "CameraMaker", "RecDeviceManufacturer")
+MODEL_TAGS = ("Model", "CameraModel", "UniqueCameraModel", "PentaxModelID", "CanonModelID", "RecDeviceModelName")
+EXPOSURE_TAGS = ("ExposureTime", "ShutterSpeedValue", "ShutterSpeed")
+FOCAL_LENGTH_TAGS = ("FocalLength", "LensFocalLength")
+
+EXIFTOOL_ARGS = [
+    "-api", "QuickTimeUTC",
+    *(f"-{tag}#" for tag in (*START_TAGS, *SOFTWARE_TAGS, "FileType", "MajorBrand", "Duration", *EXPOSURE_TAGS, *FOCAL_LENGTH_TAGS, "GainControl")),
+    *(f"-{tag}" for tag in (*MAKE_TAGS, *MODEL_TAGS, "Gain")),
+]
+
 
 def _num(value) -> float | None:
     try:
@@ -112,12 +123,26 @@ def _split_software(text: str) -> tuple[str | None, str | None]:
     m = re.fullmatch(r"(.*?)[\s_-]*v?(\d+(?:\.\d+)+.*)", text)
     return (m[1] or None, m[2]) if m else (text or None, None)
 
-def _tag(meta: dict, *names: str):
+def _tag(meta: dict, *names: str, convert=None, exclude=()):
     for name in names:
         for key, value in meta.items():
-            if key.split(":")[-1] == name and value not in (None, ""):
+            if key.rsplit(":", 1)[-1] != name or key in exclude or value in (None, ""):
+                continue
+            value = convert(value) if convert is not None else value
+            if value is not None:
                 return value
     return None
+
+
+def _camera_text(value) -> str | None:
+    if type(value) not in (str, int, float):
+        return None
+    return str(value).strip() or None
+
+
+def _positive_num(value) -> float | None:
+    number = _num(_camera_text(value))
+    return number if number is not None and number > 0 else None
 
 #pymediainfo
 def from_pymediainfo(path: str) -> dict:
@@ -147,26 +172,30 @@ def from_pyav(path: str) -> dict:
 
 #pyexiftool
 def exiftool_session() -> exiftool.ExifToolHelper:
-    et = exiftool.ExifToolHelper(encoding="utf-8", common_args=["-G", "-n", "-charset", "filename=utf8"])
+    et = exiftool.ExifToolHelper(encoding="utf-8", common_args=["-G", "-charset", "filename=utf8"])
     et.set_json_loads(json.loads, parse_int=str, parse_float=str)
     return et
 
 def from_pyexiftool(path: str, et: exiftool.ExifToolHelper) -> dict:
-    meta = et.get_metadata(path, params=["-api", "QuickTimeUTC"])[0]  
+    meta = et.get_metadata(path, params=EXIFTOOL_ARGS)[0]
     start = _date(_tag(meta, *START_TAGS))
     duration = _num(_tag(meta, "Duration"))
     software, version = _split_software(str(_tag(meta, *SOFTWARE_TAGS) or "").strip())
-    focal = _num(_tag(meta, "FocalLength"))  
+    exposure = _tag(meta, *EXPOSURE_TAGS, convert=_positive_num)  
+    focal = _tag(meta, *FOCAL_LENGTH_TAGS, convert=_positive_num)  
+    gain = _tag(meta, "Gain", convert=_camera_text, exclude=("RIFF:Gain",))
+    if gain in (None, "Out of range"):
+        gain = _tag(meta, "GainControl", convert=lambda value: GAIN_CONTROL.get(_camera_text(value)))
     return {
         "recording_start_datetime": start.isoformat() if start else None,
         "recording_end_datetime": (start + dt.timedelta(seconds=duration)).isoformat() if start and duration else None,
         "video_container_format": _container(_tag(meta, "FileType"), _tag(meta, "MajorBrand")),
-        "camera_manufacturer": _tag(meta, "Make"),
-        "camera_model": _tag(meta, "Model"),
+        "camera_manufacturer": _tag(meta, *MAKE_TAGS, convert=_camera_text),
+        "camera_model": _tag(meta, *MODEL_TAGS, convert=_camera_text),
         "recording_software_name": software,
         "recording_software_version": version,
-        "exposure_time": _num(_tag(meta, "ExposureTime")),  
-        "gain": _tag(meta, "Gain") or GAIN_CONTROL.get(_tag(meta, "GainControl")),
+        "exposure_time": exposure,
+        "gain": gain,
         "lens_focal_length": focal,
         "lens_focal_length_unit": "mm" if focal is not None else None,
     }
